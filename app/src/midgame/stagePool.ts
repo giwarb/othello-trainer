@@ -66,6 +66,11 @@ export interface MidgameStage {
   readonly sideToMove: Side
   /** この局面を**終端とする**定石ライン名(合流時は複数。通過するだけのラインは含まない)。 */
   readonly josekiNames: readonly string[]
+  /**
+   * 一覧に出す表示名(定石ライン以外から作ったステージ用。例: 「実戦中盤 空き32」)。
+   * 未指定なら`josekiNames`の先頭を表示する。
+   */
+  readonly label?: string
 }
 
 const HEX_PART_REGEX = /^[0-9a-f]+$/

@@ -58,6 +58,11 @@ import {
 import { pickOpponentMove } from './pickOpponentMove.ts'
 import { addPoolEntry } from './pool.ts'
 import { resolveMover, resolveNextSideOrFallback } from './resolveMover.ts'
+import {
+  appendGeneratedStages,
+  loadGeneratedMidgameStages,
+  type GeneratedMidgameStage,
+} from './generatedStages.ts'
 import { buildMidgameStagePool, type MidgameStage } from './stagePool.ts'
 import {
   loadStageProgress,
@@ -269,6 +274,8 @@ const MIDGAME_FILTER_LABELS: Readonly<Record<ReviewFilter, string>> = {
 export function PracticeMode() {
   const [josekiDb, setJosekiDb] = useState<JosekiDb | null>(null)
   const [josekiDbError, setJosekiDbError] = useState<string | null>(null)
+  /** 定石ステージの後ろに並べる実戦中盤ステージ(`public/midgame-stages.json`)。読み込めなければ空のまま。 */
+  const [generatedStages, setGeneratedStages] = useState<readonly GeneratedMidgameStage[]>([])
 
   const [phase, setPhase] = useState<Phase>('stageSelect')
   const [session, setSession] = useState<SessionState | null>(null)
@@ -282,8 +289,8 @@ export function PracticeMode() {
 
   /** 定石DBが読み込まれ次第、決定的な順序で1回だけ列挙する(`josekiDb`が変わらない限り再計算しない)。 */
   const stagePool = useMemo<MidgameStage[] | null>(
-    () => (josekiDb ? buildMidgameStagePool(josekiDb) : null),
-    [josekiDb],
+    () => (josekiDb ? appendGeneratedStages(buildMidgameStagePool(josekiDb), generatedStages) : null),
+    [josekiDb, generatedStages],
   )
   /** ステージ挑戦記録(★制、T141)。起動時に`localStorage`から1回読み込む。 */
   const [stageProgress, setStageProgress] = useState<StageProgress>(() => loadStageProgress(localStorage))
@@ -402,6 +409,14 @@ export function PracticeMode() {
       .catch((error: unknown) => {
         console.error('定石DBの読み込みに失敗しました', error)
         if (!cancelled) setJosekiDbError('定石DBの読み込みに失敗しました。ページを再読み込みしてください。')
+      })
+    loadGeneratedMidgameStages()
+      .then((file) => {
+        if (!cancelled) setGeneratedStages(file.stages)
+      })
+      .catch((error: unknown) => {
+        // 定石ステージだけでも練習はできるので、画面には出さずに記録だけ残す。
+        console.warn('実戦中盤ステージの読み込みに失敗しました', error)
       })
     return () => {
       cancelled = true
@@ -1275,7 +1290,7 @@ export function PracticeMode() {
               {filteredStagePool.map((stage) => {
                 const status = stageStatus(stageProgress, stage.key)
                 const stars = stageBestStars(stageProgress, stage.key)
-                const primaryName = stage.josekiNames[0] ?? '(名称未設定)'
+                const primaryName = stage.label ?? stage.josekiNames[0] ?? '(名称未設定)'
                 const nameLabel =
                   stage.josekiNames.length > 1 ? `${primaryName} 他${stage.josekiNames.length - 1}件` : primaryName
                 return (
