@@ -43,11 +43,23 @@
 //!   `[{id, board, sideToMove, empties, moves: [{square, valueForMover,
 //!   shallowEval, cornerSacrificeCandidate, stableGain}, ...]}, ...]`
 //!   (タイムアウトした候補は含まれない)を出す。
+//! - `midgame --count N --min-empties A --max-empties B --seed S --weights PATH [--workers W] [--skip K]`
+//!   中盤練習ステージ用の候補局面を作り、アプリの中盤練習と同じ探索条件
+//!   (`app/src/midgame/PracticeMode.tsx` の `MIDGAME_ANALYZE_LIMIT`、
+//!   `Engine::analyze` の `allMoves` + 本番パターン重み)で全合法手を評価する。
+//!   局面は「本番重みで深さ4の全手評価をし、最善から3石以内の手から選ぶ」自己対戦で
+//!   作り、1局につき空きマス数 `[A, B]` のうち乱数で決めた1局面だけを拾う
+//!   (同じ対局から似た局面ばかり出ないようにするため)。
+//!   1局面終わるごとに標準出力へJSONを1行ずつ書き出す(JSON Lines。途中で止まっても
+//!   それまでの結果が残る)。各行は
+//!   `{seq, board, sideToMove, empties, moves: [{move, discDiff, type}, ...]}`。
+//!   採否(互角か・最善手がはっきりしているか)は `app/src/midgame/generatedStages.ts` で判定する。
 
 use engine::bitboard::{Board, Side};
 use engine::endgame::solve_exact;
 use engine::eval::{evaluate_for, stable_count};
 use engine::tt::TranspositionTable;
+use engine::Engine;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Read};
@@ -61,9 +73,10 @@ fn main() {
     match sub {
         "candidates" => cmd_candidates(&args[2..]),
         "evaluate" => cmd_evaluate(&args[2..]),
+        "midgame" => cmd_midgame(&args[2..]),
         _ => {
             eprintln!(
-                "usage:\n  puzzlegen candidates --min-empties N --max-empties M --target-per-empties K --seed S\n  puzzlegen evaluate --per-candidate-timeout-secs T --overall-timeout-secs O   (JSON配列を標準入力から読む)"
+                "usage:\n  puzzlegen candidates --min-empties N --max-empties M --target-per-empties K --seed S\n  puzzlegen evaluate --per-candidate-timeout-secs T --overall-timeout-secs O   (JSON配列を標準入力から読む)\n  puzzlegen midgame --count N --min-empties A --max-empties B --seed S --weights PATH [--workers W] [--skip K]"
             );
             std::process::exit(2);
         }
@@ -495,6 +508,138 @@ fn cmd_evaluate(args: &[String]) {
     );
 
     println!("{}", Value::Array(out));
+}
+
+
+/// `app/src/midgame/PracticeMode.tsx` の `MIDGAME_ANALYZE_LIMIT` と同じ探索条件。
+const MIDGAME_LIMIT_JSON: &str = r#"{"depth":10,"timeMs":10000,"maxNodes":2400000,"exactFromEmpties":24}"#;
+
+/// 自己対戦の着手選択に使う、軽い全手評価の探索条件。
+const SELFPLAY_LIMIT_JSON: &str = r#"{"depth":4,"exactFromEmpties":0}"#;
+
+/// `Engine::analyze` に `allMoves: true` で問い合わせ、`(着手マス, 手番視点の石差, 方式)` の列を返す。
+fn analyze_all(engine: &mut Engine, board: &Board, side: Side, limit_json: &str) -> Vec<(String, f64, String)> {
+    let req = format!(
+        r#"{{"id":0,"cmd":"analyze","board":{{"black":"0x{:x}","white":"0x{:x}","turn":"{}"}},"limit":{},"allMoves":true}}"#,
+        board.black,
+        board.white,
+        side_name(side),
+        limit_json
+    );
+    let resp: Value = serde_json::from_str(&engine.analyze(&req)).unwrap_or(Value::Null);
+    resp.get("moves")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|m| {
+                    Some((
+                        m.get("move")?.as_str()?.to_string(),
+                        m.get("discDiff")?.as_f64()?,
+                        m.get("type").and_then(Value::as_str).unwrap_or("").to_string(),
+                    ))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn notation_to_bit(notation: &str) -> u64 {
+    let bytes = notation.as_bytes();
+    let file = (bytes[0] - b'a') as u32;
+    let rank = (bytes[1] - b'1') as u32;
+    1u64 << (rank * 8 + file)
+}
+
+/// 1局ぶんの自己対戦を行い、空きマス数が `target_empties` になった局面を返す
+/// (その前に終局したら `None`)。
+fn selfplay_until(engine: &mut Engine, rng: &mut Rng, target_empties: u32) -> Option<(Board, Side)> {
+    let mut board = Board::initial();
+    let mut side = Side::Black;
+    loop {
+        if board.is_terminal() {
+            return None;
+        }
+        if !board.has_legal_move(side) {
+            side = side.opposite();
+            continue;
+        }
+        if board.empty_count() == target_empties {
+            return Some((board, side));
+        }
+        let evals = analyze_all(engine, &board, side, SELFPLAY_LIMIT_JSON);
+        if evals.is_empty() {
+            return None;
+        }
+        let best = evals.iter().map(|e| e.1).fold(f64::NEG_INFINITY, f64::max);
+        let near: Vec<&(String, f64, String)> = evals.iter().filter(|e| e.1 >= best - 3.0).collect();
+        let pick = &near[rng.gen_range(near.len() as u32) as usize].0;
+        board = board.apply_move(side, notation_to_bit(pick));
+        side = side.opposite();
+    }
+}
+
+fn cmd_midgame(args: &[String]) {
+    let count = get_arg_u32(args, "--count", None);
+    let min_empties = get_arg_u32(args, "--min-empties", None);
+    let max_empties = get_arg_u32(args, "--max-empties", None);
+    let seed = get_arg_u32(args, "--seed", None) as u64;
+    let workers = get_arg_u32(args, "--workers", Some(4)).max(1);
+    let skip = get_arg_u32(args, "--skip", Some(0));
+    let weights_path = get_arg(args, "--weights").expect("missing required arg --weights");
+    let weights = std::fs::read(&weights_path).unwrap_or_else(|e| panic!("failed to read {weights_path}: {e}"));
+    assert!(min_empties >= 25, "--min-empties must be >= 25 (exactFromEmpties=24 would trigger exact solving)");
+
+    let (tx, rx) = mpsc::channel::<(u32, String)>();
+    let mut handles = Vec::new();
+    for w in 0..workers {
+        let tx = tx.clone();
+        let weights = weights.clone();
+        handles.push(thread::spawn(move || {
+            let mut engine = Engine::new();
+            if engine.load_pattern_weights(&weights).is_err() {
+                panic!("failed to load pattern weights");
+            }
+            let mut seq = skip + w;
+            while seq < count {
+                let mut rng = Rng::new(seed.wrapping_add(seq as u64 * 1_000_003 + 11));
+                let target = min_empties + rng.gen_range(max_empties - min_empties + 1);
+                if let Some((board, side)) = selfplay_until(&mut engine, &mut rng, target) {
+                    let moves: Vec<Value> = analyze_all(&mut engine, &board, side, MIDGAME_LIMIT_JSON)
+                        .into_iter()
+                        .map(|(mv, d, kind)| json!({ "move": mv, "discDiff": d, "type": kind }))
+                        .collect();
+                    let line = json!({
+                        "seq": seq,
+                        "board": board_to_obf(&board),
+                        "sideToMove": side_name(side),
+                        "empties": board.empty_count(),
+                        "moves": moves,
+                    });
+                    let _ = tx.send((seq, line.to_string()));
+                } else {
+                    let _ = tx.send((seq, String::new()));
+                }
+                seq += workers;
+            }
+        }));
+    }
+    drop(tx);
+
+    let start = Instant::now();
+    let mut done = 0u32;
+    let total = count.saturating_sub(skip);
+    for (seq, line) in rx {
+        done += 1;
+        if !line.is_empty() {
+            println!("{line}");
+        }
+        if done % 20 == 0 || done == total {
+            eprintln!("[puzzlegen midgame] {done}/{total} (last seq={seq}) {:?}", start.elapsed());
+        }
+    }
+    for h in handles {
+        let _ = h.join();
+    }
 }
 
 #[cfg(test)]
