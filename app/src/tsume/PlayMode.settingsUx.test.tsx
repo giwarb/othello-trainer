@@ -49,6 +49,7 @@ const POOL: Puzzle[] = [
 
 vi.mock('./loadPuzzles.ts', () => ({
   loadPuzzles: () => Promise.resolve<PuzzleFile>({ generatedAt: '2026-07-18T00:00:00.000Z', puzzles: POOL }),
+  loadShortPuzzles: () => Promise.resolve({ generatedAt: '2026-12-12T00:00:00.000Z', puzzles: [] }),
 }))
 
 async function flushAsyncEffects(rounds = 5): Promise<void> {

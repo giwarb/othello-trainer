@@ -15,6 +15,7 @@
     "test": "vitest run",
     "joseki:build": "node --experimental-strip-types src/joseki/generate.ts",
     "puzzles:build": "node --experimental-strip-types ../puzzlegen/generate.ts",
+    "puzzles:short:build": "node --experimental-strip-types ../puzzlegen/generate-short.ts",
     "openingBook:collect": "node --experimental-strip-types src/joseki/generateOpeningBookEvalInput.ts",
     "openingBook:build": "node --experimental-strip-types src/joseki/generateOpeningBook.ts"
   },

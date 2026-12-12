@@ -31,7 +31,7 @@ export interface AssembleStats {
  * 不正解の手の中で最も浅い評価が高いものとの差(`trapScore`、0未満は0に
  * クリップ)を求める。`difficulty.ts` のコメント参照。
  */
-function computeApparentRankAndTrap(
+export function computeApparentRankAndTrap(
   moves: RawPuzzleGenCandidate['moves'],
   winnerIndices: readonly number[],
 ): { apparentRank: number; trapScore: number } {
