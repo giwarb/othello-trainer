@@ -52,6 +52,7 @@ import { formatJosekiTrace } from './joseki/traceDisplay.ts'
 import type { JosekiDb } from './joseki/types.ts'
 import { EvalBar } from './midgame/EvalBar.tsx'
 import { PracticeMode as MidgamePracticeMode } from './midgame/PracticeMode.tsx'
+import { appendGeneratedStages, loadGeneratedMidgameStages } from './midgame/generatedStages.ts'
 import { buildMidgameStagePool } from './midgame/stagePool.ts'
 import {
   loadStageProgress as loadMidgameStageProgress,
@@ -167,7 +168,11 @@ export function App() {
     void (async () => {
       try {
         const db = await loadJosekiDb()
-        const stagePool = buildMidgameStagePool(db)
+        // 中盤練習画面と同じく、実戦中盤ステージ(読み込めなければ定石ステージだけ)も数える。
+        const generated = await loadGeneratedMidgameStages()
+          .then((file) => file.stages)
+          .catch(() => [])
+        const stagePool = appendGeneratedStages(buildMidgameStagePool(db), generated)
         const progress = loadMidgameStageProgress(localStorage)
         const cleared = stagePool.filter((stage) => midgameStageStatus(progress, stage.key) === 'cleared').length
         if (!cancelled) {
