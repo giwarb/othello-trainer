@@ -78,7 +78,10 @@
   gap: 0.5rem;
 }
 
-.tsume-difficulty-card {
+/* 短手数(3手詰め・5手詰め)カードも同じ見た目にする(テストが難易度カードの
+   枚数を数えるため、クラスは別にしている)。 */
+.tsume-difficulty-card,
+.tsume-short-card {
   display: flex;
   flex-direction: column;
   align-items: center;

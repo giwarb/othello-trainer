@@ -80,6 +80,24 @@ export interface Puzzle {
   readonly tags: readonly PuzzleTag[]
 }
 
+/** 短手数の詰めオセロの手数(空きマス数と同じ。自分と相手の手を合わせて数える)。 */
+export type MateLength = 3 | 5
+
+/**
+ * 短手数の詰めオセロ1問(`assembleShort.ts`、`app/public/tsume-short.json`)。
+ * 勝てる手がちょうど1つで、それ以外の合法手は全て負けになる局面。
+ */
+export interface ShortPuzzle extends Puzzle {
+  readonly mateLength: MateLength
+}
+
+/** `app/public/tsume-short.json` 全体の形。 */
+export interface ShortPuzzleFile {
+  /** 生成日時(ISO文字列)。 */
+  readonly generatedAt: string
+  readonly puzzles: readonly ShortPuzzle[]
+}
+
 /** `app/public/puzzles.json` 全体の形。 */
 export interface PuzzleFile {
   /** 生成日時(ISO文字列)。 */

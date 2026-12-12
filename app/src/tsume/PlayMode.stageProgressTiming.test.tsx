@@ -73,6 +73,7 @@ vi.mock('./loadPuzzles.ts', () => ({
       generatedAt: '2026-07-17T00:00:00.000Z',
       puzzles: currentPuzzle ? [currentPuzzle] : [],
     }),
+  loadShortPuzzles: () => Promise.resolve({ generatedAt: '2026-12-12T00:00:00.000Z', puzzles: [] }),
 }))
 
 /**

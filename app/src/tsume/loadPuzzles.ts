@@ -7,7 +7,7 @@
  * 呼ばれてもfetchは1回だけ発生する)。
  */
 
-import type { PuzzleFile } from './types.ts'
+import type { PuzzleFile, ShortPuzzleFile } from './types.ts'
 
 let cachedPuzzles: Promise<PuzzleFile> | null = null
 
@@ -44,4 +44,36 @@ export function loadPuzzles(
 /** テスト専用: `loadPuzzles` のキャッシュをリセットする。 */
 export function resetPuzzlesCacheForTest(): void {
   cachedPuzzles = null
+}
+
+let cachedShortPuzzles: Promise<ShortPuzzleFile> | null = null
+
+/**
+ * `public/tsume-short.json`(短手数の詰めオセロ、`puzzlegen/generate-short.ts`で生成)を
+ * fetchして読み込む。`loadPuzzles` と同じく初回のみfetchし、失敗時はキャッシュしない。
+ */
+export function loadShortPuzzles(
+  fetchImpl: typeof fetch = fetch,
+  basePath: string = import.meta.env.BASE_URL,
+): Promise<ShortPuzzleFile> {
+  if (!cachedShortPuzzles) {
+    cachedShortPuzzles = fetchImpl(`${basePath}tsume-short.json`)
+      .then((res) => {
+        if (!res.ok) {
+          throw new Error(`failed to fetch tsume-short.json: ${res.status}`)
+        }
+        return res.json()
+      })
+      .then((data) => data as ShortPuzzleFile)
+      .catch((error: unknown) => {
+        cachedShortPuzzles = null
+        throw error instanceof Error ? error : new Error(String(error))
+      })
+  }
+  return cachedShortPuzzles
+}
+
+/** テスト専用: `loadShortPuzzles` のキャッシュをリセットする。 */
+export function resetShortPuzzlesCacheForTest(): void {
+  cachedShortPuzzles = null
 }

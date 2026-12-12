@@ -33,7 +33,8 @@ import {
 import { todaysPuzzle } from './dailyPuzzle.ts'
 import { computeDifficultyStats } from './difficultyStats.ts'
 import { judgePuzzleMove } from './judgePuzzleMove.ts'
-import { loadPuzzles } from './loadPuzzles.ts'
+import { loadPuzzles, loadShortPuzzles } from './loadPuzzles.ts'
+import { pickShortPuzzle, shortPoolStats } from './shortPick.ts'
 import {
   loadStageProgress,
   recordStageAttempt,
@@ -48,7 +49,7 @@ import {
   recordAttempt,
   type PuzzleAttemptRecord,
 } from './stats.ts'
-import type { DifficultyLevel, Puzzle, PuzzleOutcome, PuzzleTag } from './types.ts'
+import type { DifficultyLevel, MateLength, Puzzle, PuzzleOutcome, PuzzleTag, ShortPuzzle } from './types.ts'
 import './PlayMode.css'
 
 /** 相手(エンジン)が着手するまでの見せかけの「考慮時間」(ミリ秒、他モードと同じ演出)。 */
@@ -62,13 +63,24 @@ type Phase = 'settings' | 'stageSelect' | 'playing' | 'result'
  * `'stage'`はステージ一覧から番号を指定して選ぶ経路(`stageIndex`が`pool`内の
  * 0-indexedな位置、要件1「配列順の通し番号(1〜182)」の内部表現)。
  */
-type SelectionKind = 'difficulty' | 'random' | 'daily' | 'stage'
+type SelectionKind = 'difficulty' | 'random' | 'daily' | 'stage' | 'short'
 
 interface Selection {
   readonly kind: SelectionKind
   readonly level?: DifficultyLevel
   /** `kind === 'stage'`のときのみ使う、`pool`内の0-indexedな位置。 */
   readonly stageIndex?: number
+  /** `kind === 'short'`のときのみ使う、短手数の詰めオセロの手数(3手詰め・5手詰め)。 */
+  readonly mateLength?: MateLength
+}
+
+/** 短手数の詰めオセロの手数(設定画面のカードの並び順)。 */
+const MATE_LENGTHS: readonly MateLength[] = [3, 5]
+
+/** 短手数の詰めオセロ(`tsume-short.json`)の問題なら手数を返す。通常の問題なら`null`。 */
+function mateLengthOf(puzzle: Puzzle): MateLength | null {
+  const value = (puzzle as Partial<ShortPuzzle>).mateLength
+  return value === 3 || value === 5 ? value : null
 }
 
 interface Session {
@@ -176,6 +188,8 @@ function pickPuzzle(
 export function PlayMode() {
   const [pool, setPool] = useState<Puzzle[] | null>(null)
   const [poolError, setPoolError] = useState<string | null>(null)
+  /** 短手数の詰めオセロ(3手詰め・5手詰め)の問題プール(`public/tsume-short.json`)。 */
+  const [shortPool, setShortPool] = useState<ShortPuzzle[] | null>(null)
 
   const [attempts, setAttempts] = useState<PuzzleAttemptRecord[]>([])
 
@@ -220,6 +234,22 @@ export function PlayMode() {
       .catch((error: unknown) => {
         console.error('問題プールの読み込みに失敗しました', error)
         if (!cancelled) setPoolError('問題データの読み込みに失敗しました。ページを再読み込みしてください。')
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  // 短手数の詰めオセロのプールも1回だけ読み込む。読み込めなくても通常の詰めオセロは
+  // そのまま遊べるよう、失敗はコンソールに出すだけにする(該当カードが押せないままになる)。
+  useEffect(() => {
+    let cancelled = false
+    loadShortPuzzles()
+      .then((file) => {
+        if (!cancelled) setShortPool([...file.puzzles])
+      })
+      .catch((error: unknown) => {
+        console.error('短手数の詰めオセロの読み込みに失敗しました', error)
       })
     return () => {
       cancelled = true
@@ -492,12 +522,15 @@ export function PlayMode() {
 
   /** 設定画面での出題選択(要件1・6): 難易度・ランダム・デイリーのいずれかで1問選んで開始する。 */
   async function startPractice(selection: Selection): Promise<void> {
-    if (!pool || pool.length === 0) return
+    const isShort = selection.kind === 'short'
+    if (isShort ? !shortPool || shortPool.length === 0 : !pool || pool.length === 0) return
     setStarting(true)
     setStartError(null)
     try {
       const tagAccuracy = computeTagAccuracy(attempts)
-      const puzzle = pickPuzzle(selection, pool, tagAccuracy)
+      const puzzle = isShort
+        ? pickShortPuzzle(shortPool!, selection.mateLength ?? 3, stageProgress, session?.puzzle.id ?? resultInfo?.puzzle.id ?? null)
+        : pickPuzzle(selection, pool!, tagAccuracy)
       setLastSelection(selection)
       startSession(puzzle)
     } catch (error) {
@@ -610,6 +643,38 @@ export function PlayMode() {
               </ul>
             )}
           </div>
+
+          {/* 短手数の詰めオセロ: 勝てる手が1つだけで、他の手は全て負けになる3手詰め・5手詰め。
+              未クリアの問題を優先してランダムに出題する(`shortPick.ts`)。 */}
+          <fieldset class="tsume-settings__group">
+            <legend>短手数(正解以外は負け)</legend>
+            <div class="tsume-difficulty-cards">
+              {MATE_LENGTHS.map((mateLength) => {
+                const { total, cleared } = shortPoolStats(shortPool ?? [], mateLength, stageProgress)
+                return (
+                  <button
+                    type="button"
+                    key={mateLength}
+                    class="tsume-short-card"
+                    disabled={!shortPool || total === 0 || starting}
+                    onClick={() => void startPractice({ kind: 'short', mateLength })}
+                  >
+                    <span class="tsume-difficulty-card__level">{mateLength}手詰め</span>
+                    {total > 0 ? (
+                      <>
+                        <span class="tsume-difficulty-card__range">空き{mateLength}マス・勝ち手は1つ</span>
+                        <span class="tsume-difficulty-card__clear">
+                          クリア {cleared}/{total}
+                        </span>
+                      </>
+                    ) : (
+                      <span class="tsume-difficulty-card__range">{shortPool ? '問題なし' : '読み込み中'}</span>
+                    )}
+                  </button>
+                )
+              })}
+            </div>
+          </fieldset>
 
           {/* T137要件2: 灰色ボタン5連を「難易度n(空きm〜kマス)+クリア x/y」の
               カードに刷新する(T136 UXレビュー「同一見た目のボタン5連で選ぶ
@@ -789,10 +854,16 @@ export function PlayMode() {
               T136要件6)で「カード+盤」をまとめて左カラムに配置するため。 */}
           <div class="tsume-practice__board-col">
             <div class="tsume-prompt-card">
-              <p class="tsume-prompt-card__goal">
-                {sideLabel(session.puzzle.sideToMove)}番、最善で{formatDiscDiff(session.puzzle.bestDiscDiff)}
-                (この局面、勝てるか?)
-              </p>
+              {mateLengthOf(session.puzzle) !== null ? (
+                <p class="tsume-prompt-card__goal">
+                  {sideLabel(session.puzzle.sideToMove)}番、{mateLengthOf(session.puzzle)}手詰め(勝てる手は1つだけ)
+                </p>
+              ) : (
+                <p class="tsume-prompt-card__goal">
+                  {sideLabel(session.puzzle.sideToMove)}番、最善で{formatDiscDiff(session.puzzle.bestDiscDiff)}
+                  (この局面、勝てるか?)
+                </p>
+              )}
               <p class="tsume-prompt-card__meta">
                 難易度{session.puzzle.difficulty} / 空き{session.puzzle.empties}マス
               </p>
